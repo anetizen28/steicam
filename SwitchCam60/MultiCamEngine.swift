@@ -2,8 +2,9 @@ import AVFoundation
 import CoreImage
 import UIKit
 
-/// Режим 2: AVCaptureMultiCamSession, обе камеры одновременно, композитинг в один файл.
-/// Ведущая камера по таймингам — основная (back). Кадры фронтальной сохраняются как «последний кадр».
+/// Режим 2: AVCaptureMultiCamSession, обе камеры работают одновременно.
+/// PiP: в файл пишется только текущая камера, переключение мгновенное и непрерывное.
+/// Сплит: обе камеры в один файл (ведущая — основная, фронтальная даёт «последний кадр»).
 final class MultiCamEngine: NSObject,
                             AVCaptureVideoDataOutputSampleBufferDelegate,
                             AVCaptureAudioDataOutputSampleBufferDelegate,
@@ -17,9 +18,9 @@ final class MultiCamEngine: NSObject,
 
     // MARK: Очереди
     private let sessionQueue = DispatchQueue(label: "com.switchcam.multi.session")
-    /// На backQueue идут: кадры основной камеры, звук, композитинг и запись.
-    private let backQueue = DispatchQueue(label: "com.switchcam.multi.back", qos: .userInitiated)
-    private let frontQueue = DispatchQueue(label: "com.switchcam.multi.front", qos: .userInitiated)
+    /// Одна серийная очередь: кадры ОБЕИХ камер, звук, композитинг и запись.
+    /// Так любая камера может быть ведущей, и переключение не требует синхронизации потоков.
+    private let backQueue = DispatchQueue(label: "com.switchcam.multi.capture", qos: .userInitiated)
 
     // MARK: Общие данные под замком
     private let stateLock = NSLock()
@@ -201,7 +202,7 @@ final class MultiCamEngine: NSObject,
         session.beginConfiguration()
         do {
             backPipe = try addVideoPipeline(to: session, device: back, queue: backQueue, mirrored: false)
-            frontPipe = try addVideoPipeline(to: session, device: front, queue: frontQueue, mirrored: true)
+            frontPipe = try addVideoPipeline(to: session, device: front, queue: backQueue, mirrored: true)
             audioOutput = addAudioPipeline(to: session)
         } catch {
             session.commitConfiguration()
@@ -371,22 +372,16 @@ final class MultiCamEngine: NSObject,
 
     // MARK: - Делегаты
 
+    private enum CameraSource { case back, front }
+
     func captureOutput(_ output: AVCaptureOutput, didOutput sampleBuffer: CMSampleBuffer, from connection: AVCaptureConnection) {
         if output === backOutputRef {
-            handleBack(sampleBuffer)
+            handleVideo(sampleBuffer, source: .back)
         } else if output === frontOutputRef {
-            handleFront(sampleBuffer)
+            handleVideo(sampleBuffer, source: .front)
         } else if output === audioOutputRef {
             handleAudio(sampleBuffer)
         }
-    }
-
-    /// Фронтальная камера: потокобезопасно запоминаем последний кадр.
-    private func handleFront(_ sampleBuffer: CMSampleBuffer) {
-        guard let buffer = CMSampleBufferGetImageBuffer(sampleBuffer) else { return }
-        stateLock.lock()
-        latestFront = buffer
-        stateLock.unlock()
     }
 
     private func tickFPS() {
@@ -401,11 +396,24 @@ final class MultiCamEngine: NSObject,
         }
     }
 
-    /// Основная камера — ведущий таймер: на каждый её кадр склеиваем оба изображения и пишем в файл.
-    private func handleBack(_ sampleBuffer: CMSampleBuffer) {
+    /// PiP: в файл пишется ТОЛЬКО текущая камера, ведущая по таймингам — она же.
+    ///      Смена камеры мгновенная: обе камеры уже работают, просто меняется ведущая — паузы и склейки нет.
+    /// Сплит: ведущая — основная, на каждый её кадр склеиваются обе половины.
+    private func handleVideo(_ sampleBuffer: CMSampleBuffer, source: CameraSource) {
+        guard let buffer = CMSampleBufferGetImageBuffer(sampleBuffer) else { return }
+        let state = currentLayout()
+
+        if source == .front {
+            stateLock.lock()
+            latestFront = buffer
+            stateLock.unlock()
+        }
+
+        let driver: CameraSource = (state.layout == .pip && state.isSwapped) ? .front : .back
+        guard source == driver else { return }
+
         tickFPS()
         guard recordingRequested else { return }
-        guard let backBuffer = CMSampleBufferGetImageBuffer(sampleBuffer) else { return }
         let pts = CMSampleBufferGetPresentationTimeStamp(sampleBuffer)
 
         if recorder == nil {
@@ -437,7 +445,7 @@ final class MultiCamEngine: NSObject,
             return
         }
 
-        // PTS должны строго расти.
+        // PTS должны строго расти (при смене камеры кадр с «опоздавшим» PTS просто пропускаем).
         if let last = lastVideoPTS, CMTimeCompare(pts, last) <= 0 { return }
         guard let pool = rec.adaptor.pixelBufferPool else { return }
 
@@ -445,14 +453,17 @@ final class MultiCamEngine: NSObject,
         guard CVPixelBufferPoolCreatePixelBuffer(kCFAllocatorDefault, pool, &output) == kCVReturnSuccess,
               let outBuffer = output else { return }
 
-        stateLock.lock()
-        let front = latestFront
-        stateLock.unlock()
-
-        let state = currentLayout()
-        let primary: CVPixelBuffer? = state.isSwapped ? front : backBuffer
-        let secondary: CVPixelBuffer? = state.isSwapped ? backBuffer : front
-        compositor.render(primary: primary, secondary: secondary, state: state, into: outBuffer)
+        switch state.layout {
+        case .pip:
+            compositor.render(primary: buffer, secondary: nil, state: state, into: outBuffer)
+        case .split:
+            stateLock.lock()
+            let front = latestFront
+            stateLock.unlock()
+            let primary: CVPixelBuffer? = state.isSwapped ? front : buffer
+            let secondary: CVPixelBuffer? = state.isSwapped ? buffer : front
+            compositor.render(primary: primary, secondary: secondary, state: state, into: outBuffer)
+        }
 
         if rec.appendVideo(outBuffer, at: pts) {
             lastVideoPTS = pts
