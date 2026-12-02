@@ -1,0 +1,50 @@
+name: SwitchCam60
+
+options:
+  bundleIdPrefix: com.switchcam
+  deploymentTarget:
+    iOS: "17.0"
+  createIntermediateGroups: true
+
+settings:
+  base:
+    SWIFT_VERSION: "5.0"
+    IPHONEOS_DEPLOYMENT_TARGET: "17.0"
+
+targets:
+  SwitchCam60:
+    type: application
+    platform: iOS
+    deploymentTarget: "17.0"
+    sources:
+      - path: SwitchCam60
+        excludes:
+          - "Info.plist"
+    info:
+      path: SwitchCam60/Info.plist
+      properties:
+        CFBundleDisplayName: SwitchCam60
+        CFBundleShortVersionString: "1.0.0"
+        CFBundleVersion: "1"
+        ITSAppUsesNonExemptEncryption: false
+        UILaunchScreen: {}
+        UIUserInterfaceStyle: Dark
+        UIRequiredDeviceCapabilities:
+          - arm64
+        UISupportedInterfaceOrientations:
+          - UIInterfaceOrientationPortrait
+        UIApplicationSceneManifest:
+          UIApplicationSupportsMultipleScenes: false
+        NSCameraUsageDescription: "Камера нужна для записи видео с переключением между основной и фронтальной камерами."
+        NSMicrophoneUsageDescription: "Микрофон нужен для записи звука вместе с видео."
+        NSPhotoLibraryAddUsageDescription: "Приложение сохраняет записанные видео в вашу галерею «Фото»."
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.switchcam.SwitchCam60
+        PRODUCT_NAME: SwitchCam60
+        MARKETING_VERSION: "1.0.0"
+        CURRENT_PROJECT_VERSION: "1"
+        TARGETED_DEVICE_FAMILY: "1"
+        SWIFT_VERSION: "5.0"
+        SUPPORTS_MACCATALYST: NO
+        SUPPORTS_MAC_DESIGNED_FOR_IPHONE_IPAD: NO
