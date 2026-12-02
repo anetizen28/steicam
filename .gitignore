@@ -1,0 +1,8 @@
+*.xcodeproj
+build/
+Payload/
+*.ipa
+build.log
+.DS_Store
+xcuserdata/
+SwitchCam60/Info.plist
